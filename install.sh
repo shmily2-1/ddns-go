@@ -27,6 +27,7 @@ usage() {
     cat <<'EOF'
 用法：
   sudo bash install.sh
+  sudo bash install.sh -- '<Cloudflare API Token>' 'example.com,www.example.com'
   sudo ddns install
 
 填写 Cloudflare API Token 和 IPv4 域名后自动安装。
@@ -117,7 +118,7 @@ download_binary() {
     archive=ddns-go-linux-$arch.tar.gz
     printf '下载 ddns-go 预编译包（%s）\n' "$arch"
     curl --proto '=https' -fsSL --connect-timeout 10 --max-time 60 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
-    checksum=$(awk -v name="$archive" '$2 == name { print $1 }' "$work_dir/SHA256SUMS")
+    checksum=$(awk -v name="$archive" '{ sub(/\r$/, "", $2) } $2 == name { print $1 }' "$work_dir/SHA256SUMS")
     [[ $checksum =~ ^[a-f0-9]{64}$ ]] || fail "发布包校验值无效：$archive"
     curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 "$release_url/$archive" -o "$work_dir/$archive"
     (cd "$work_dir" && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -)
@@ -224,6 +225,9 @@ install_ddns() {
 readonly ddns_manager_script=1
 
 run_install() {
+    if [[ ${1:-} == -- ]]; then
+        shift
+    fi
     if (( $# > 0 )); then
         parse_args "$@"
         install_ddns

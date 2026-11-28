@@ -83,7 +83,13 @@
 
 输入域名并回车后自动开始安装。
 
-自动化调用可在 `sudo bash -s --` 后传入 Token 和域名列表。也可以使用 `CF_API_TOKEN` 环境变量，只传域名列表。
+也可以直接传入 Token 和域名列表，跳过交互输入。
+
+```bash
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s -- '你的Cloudflare_API_Token' 'example.com,www.example.com')
+```
+
+使用 `CF_API_TOKEN` 环境变量时，只需传域名列表。
 
 域名默认使用仅 DNS（灰云）。已有 A 记录也会切换为灰云。需要保留或开启代理（橙云）的域名单独加 `?proxied=true`，例如 `'example.com,www.example.com?proxied=true'`。脚本仅启用 IPv4 A 记录。
 
