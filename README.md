@@ -75,7 +75,7 @@
 在运行 systemd 247 或更新版本的 Linux 上直接执行下面的命令。脚本会浅克隆 `shmily2-1/ddns-go` 的 `master` 分支，自动编译、写入配置并启动服务。支持通过 `apt-get`、`dnf` 或 `yum` 安装缺少的构建依赖。Cloudflare API Token 为目标区域授予 `Zone → Zone → Read` 和 `Zone → DNS → Edit`。最后一个参数是 IPv4 域名列表，多个域名用英文逗号分隔。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/shmily2-1/ddns-go/codex/ddns-go-installer/install.sh | sudo bash -s -- '<CLOUDFLARE_API_TOKEN>' 'example.com,www.example.com')
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s -- '<CLOUDFLARE_API_TOKEN>' 'example.com,www.example.com')
 ```
 
 也可以从环境变量传入 Token，避免把密钥写入命令历史或命令参数：
@@ -83,7 +83,7 @@
 ```bash
 read -rsp 'Cloudflare API Token: ' CF_API_TOKEN; printf '\n'
 export CF_API_TOKEN
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/shmily2-1/ddns-go/codex/ddns-go-installer/install.sh | sudo --preserve-env=CF_API_TOKEN bash -s -- 'example.com,www.example.com')
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo --preserve-env=CF_API_TOKEN bash -s -- 'example.com,www.example.com')
 unset CF_API_TOKEN
 ```
 
