@@ -72,24 +72,27 @@
 
 ### 一键安装并配置 Cloudflare IPv4
 
-在运行 systemd 247 或更新版本的 Linux 上直接执行下面的命令。脚本会浅克隆 `shmily2-1/ddns-go` 的 `master` 分支，自动编译、写入配置并启动服务。支持通过 `apt-get`、`dnf` 或 `yum` 安装缺少的构建依赖。Cloudflare API Token 为目标区域授予 `Zone → Zone → Read` 和 `Zone → DNS → Edit`。最后一个参数是 IPv4 域名列表，多个域名用英文逗号分隔。
+在运行 systemd 247 或更新版本的 Linux 终端执行这条命令。脚本会自动拉取仓库的 `codex/ddns-go-installer` 分支、安装缺少的构建依赖、编译并启动服务。
 
 ```bash
-(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s -- '<CLOUDFLARE_API_TOKEN>' 'example.com,www.example.com')
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s)
 ```
 
-也可以从环境变量传入 Token，避免把密钥写入命令历史或命令参数：
+1. 输入 Cloudflare API Token，输入时隐藏。Token 需要目标区域的 `Zone → Zone → Read` 和 `Zone → DNS → Edit` 权限。
+2. 输入一个域名（`example.com`）或多个用逗号分隔的域名（`example.com,www.example.com`），支持中英文逗号。
+3. 核对域名，输入 `y` 确认安装并启动服务。直接回车会取消。
 
-```bash
-read -rsp 'Cloudflare API Token: ' CF_API_TOKEN; printf '\n'
-export CF_API_TOKEN
-(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo --preserve-env=CF_API_TOKEN bash -s -- 'example.com,www.example.com')
-unset CF_API_TOKEN
-```
+自动化调用可在 `sudo bash -s --` 后传入 Token 和域名列表。也可以使用 `CF_API_TOKEN` 环境变量，只传域名列表。
 
 域名默认使用仅 DNS（灰云）。已有 A 记录也会切换为灰云。需要保留或开启代理（橙云）的域名单独加 `?proxied=true`，例如 `'example.com,www.example.com?proxied=true'`。脚本仅启用 IPv4 A 记录。
 
-脚本使用 `https://ipv4.icanhazip.com` 查询公网 IPv4，配置写入 `/etc/ddns-go/config.yaml`（权限 `0600`）。服务每 300 秒同步，默认关闭 Web 管理界面。重新执行会替换脚本管理的配置并重启服务。若路径里已有其他方式创建的配置或服务，脚本会退出。通过 `sudo journalctl -u ddns-go.service -n 30 --no-pager` 查看 Cloudflare 同步结果。
+脚本使用 `https://ipv4.icanhazip.com` 查询公网 IPv4，配置写入 `/etc/ddns-go/config.yaml`（权限 `0600`）。服务每 300 秒同步，每次安装后默认关闭 Web 管理界面。若路径里已有其他方式创建的配置或服务，脚本会退出。通过 `sudo journalctl -u ddns-go.service -n 30 --no-pager` 查看 Cloudflare 同步结果。
+
+### 命令行管理
+
+安装后运行 `ddns` 打开编号菜单，也可以直接执行 `sudo ddns install`、`start`、`stop`、`restart`、`status`、`config`、`public-on`、`public-off` 或 `uninstall`。`config` 中留空的字段会保留原值。卸载删除服务、配置和证书，保留 `ddns` 供重新安装。
+
+`sudo ddns public-on` 要求设置管理员用户名、密码和访问域名或 IPv4，生成自签名证书并启用 `https://地址:9876`。公网界面用于登录和查看状态，配置修改通过 `ddns config` 完成。若服务器还有防火墙或安全组，需要允许所需来源访问 TCP 9876。
 
 ## Docker中使用
 

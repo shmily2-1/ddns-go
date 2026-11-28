@@ -3,48 +3,45 @@
 set -euo pipefail
 
 readonly repository=https://github.com/shmily2-1/ddns-go.git
-readonly branch=master
+readonly branch=codex/ddns-go-installer
 readonly service=ddns-go.service
 readonly binary=/usr/local/bin/ddns-go
+readonly manager=/usr/local/bin/ddns
 readonly config_dir=/etc/ddns-go
 readonly config_file=$config_dir/config.yaml
+readonly tls_cert=$config_dir/web.crt
+readonly tls_key=$config_dir/web.key
 readonly unit_file=/etc/systemd/system/$service
 readonly interval=300
+readonly web_port=9876
 readonly ipv4_url=https://ipv4.icanhazip.com
 readonly patched_go_version=1.26.11
 readonly managed='# Managed by ddns-go install.sh (shmily2-1/ddns-go)'
 
 fail() {
-    printf 'ddns-go install: %s\n' "$*" >&2
+    printf 'ddns: %s\n' "$*" >&2
     exit 1
 }
 
 usage() {
     cat <<'EOF'
 用法：
-  sudo bash install.sh '<Cloudflare API Token>' 'example.com,www.example.com'
-  sudo --preserve-env=CF_API_TOKEN bash install.sh 'example.com,www.example.com'
+  sudo bash install.sh
+  sudo ddns install
 
-多个 IPv4 域名用英文逗号分隔，默认仅 DNS（proxied=false）。
+交互安装依次填写 Cloudflare API Token、IPv4 域名，再确认安装。
+支持单个域名，多个域名用逗号分隔，默认仅 DNS（proxied=false）。
 需要开启代理的域名单独写成 www.example.com?proxied=true。
 EOF
 }
 
-parse_args() {
-    cloudflare_token=${CF_API_TOKEN:-}
-    if (( $# == 2 )); then
-        cloudflare_token=$1
-        shift
-    fi
-    [[ $# -eq 1 ]] || fail '请提供一个 IPv4 域名列表，多个域名用英文逗号分隔'
-    [[ -n $cloudflare_token ]] || fail '缺少 Cloudflare API Token（CF_API_TOKEN）'
-    [[ $cloudflare_token =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Cloudflare API Token 格式无效'
-
+parse_domains() {
     local domain host domain_list=$1
     local -a entries
     local -A seen=()
     local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
     local pattern="^($label\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\?proxied=(true|false))?$"
+    domain_list=${domain_list//，/,}
     [[ $domain_list != *$'\n'* && $domain_list != *$'\r'* ]] || fail '域名列表必须在一行'
     [[ -n $domain_list && $domain_list != *, ]] || fail '域名列表含空项'
     IFS=, read -r -a entries <<< "$domain_list"
@@ -63,6 +60,18 @@ parse_args() {
         fi
         domains+=("$host?${domain#*\?}")
     done
+}
+
+parse_args() {
+    cloudflare_token=${CF_API_TOKEN:-}
+    if (( $# == 2 )); then
+        cloudflare_token=$1
+        shift
+    fi
+    [[ $# -eq 1 ]] || fail '请提供一个 IPv4 域名列表，多个域名用英文逗号分隔'
+    [[ -n $cloudflare_token ]] || fail '缺少 Cloudflare API Token（CF_API_TOKEN）'
+    [[ $cloudflare_token =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Cloudflare API Token 格式无效'
+    parse_domains "$1"
     unset CF_API_TOKEN
 }
 
@@ -71,6 +80,9 @@ ensure_dependencies() {
     command -v curl >/dev/null || packages+=(curl)
     command -v git >/dev/null || packages+=(git)
     command -v flock >/dev/null || packages+=(util-linux)
+    if [[ ${1:-} == tls ]] && ! command -v openssl >/dev/null; then
+        packages+=(openssl)
+    fi
     if (( ${#packages[@]} == 0 )); then
         return
     fi
@@ -138,34 +150,15 @@ build_binary() {
 }
 
 render_config() {
-    local domain
-    # yaml.v3 maps untagged Go fields to lowercase keys.
-    printf '%s\n' "$managed"
-    cat <<EOF
-dnsconf:
-  - name: Cloudflare
-    ipv4:
-      enable: true
-      gettype: url
-      url: $ipv4_url
-      domains:
-EOF
-    for domain in "${domains[@]}"; do
-        printf "        - '%s'\n" "$domain"
-    done
-    cat <<EOF
-    ipv6:
-      enable: false
-    dns:
-      name: cloudflare
-      secret: '$cloudflare_token'
-    ttl: '1'
-notallowwanaccess: true
-EOF
+    printf '%s\n' "$cloudflare_token" "${domains[@]}" | "$1" -c "$2" -manage-config apply
 }
 
 render_unit() {
-    # Use the program's existing config, listen and interval flags.
+    local web_settings='' flags='-noweb'
+    if [[ $1 == public ]]; then
+        printf -v web_settings 'LoadCredential=web.crt:%s\nLoadCredential=web.key:%s\n' "$tls_cert" "$tls_key"
+        flags="-l :$web_port -web-cert %d/web.crt -web-key %d/web.key"
+    fi
     cat <<EOF
 $managed
 [Unit]
@@ -177,7 +170,8 @@ After=network-online.target
 Type=exec
 DynamicUser=yes
 LoadCredential=config.yaml:$config_file
-ExecStart=$binary -c %d/config.yaml -noweb -f $interval
+${web_settings}Environment=DDNS_GO_DAEMON=1
+ExecStart=$binary -c %d/config.yaml $flags -f $interval
 Restart=on-failure
 RestartSec=5s
 UMask=0077
@@ -204,15 +198,12 @@ deploy_file() {
     fail "无法安装文件：$3"
 }
 
-main() {
-    case ${1:-} in -h|--help) usage; return ;; esac
-    parse_args "$@"
+install_ddns() {
     [[ $(uname -s) == Linux && $EUID -eq 0 ]] || fail '请在 Linux 上以 root 或 sudo 运行'
 
     command -v systemctl >/dev/null || fail '请使用运行 systemd 的 Linux'
     ensure_dependencies
-    exec 9>/run/ddns-go-install.lock
-    flock -n 9 || fail '另一个 ddns-go 安装正在运行'
+    lock_management
     local fragment
     fragment=$(systemctl show -p FragmentPath --value "$service")
     [[ -z $fragment || $fragment == "$unit_file" ]] || fail "已有服务定义：$fragment"
@@ -220,28 +211,235 @@ main() {
     managed_file_or_absent "$unit_file"
     [[ ! -L $config_dir && ! -L $binary ]] || fail '安装目录或可执行文件是符号链接'
     [[ ! -e $binary || ( -f $binary && ( -f $config_file || -f $unit_file ) ) ]] || fail "已有文件：$binary"
+    [[ ! -L $manager ]] || fail "路径是符号链接：$manager"
+    if [[ -e $manager ]]; then
+        [[ -f $manager ]] && grep -Fq -- 'readonly ddns_manager_script=1' "$manager" || fail "已有命令：$manager"
+    fi
 
-    work_dir=$(mktemp -d)
-    trap 'rm -rf -- "$work_dir"' EXIT
+    prepare_work_dir
     umask 077
     curl --ipv4 --noproxy '*' --proto '=https' -fsS --connect-timeout 10 --max-time 20 "$ipv4_url" -o /dev/null
     prepare_source
     ensure_go
     (build_binary)
-    render_config > "$work_dir/config.yaml"
-    render_unit > "$work_dir/$service"
+    if [[ -f $config_file ]]; then
+        install -m 0600 -- "$config_file" "$work_dir/config.yaml"
+    fi
+    render_config "$work_dir/ddns-go" "$work_dir/config.yaml"
+    "$work_dir/ddns-go" -c "$work_dir/config.yaml" -manage-config web-disable </dev/null
+    render_unit off > "$work_dir/$service"
 
     install -d -m 0700 -- "$config_dir"
     install -d -m 0755 -- "$(dirname -- "$binary")"
     deploy_file 0600 "$work_dir/config.yaml" "$config_file"
     deploy_file 0755 "$work_dir/ddns-go" "$binary"
     deploy_file 0644 "$work_dir/$service" "$unit_file"
+    deploy_file 0755 "$source_dir/install.sh" "$manager"
 
     systemctl daemon-reload
     systemctl enable "$service"
     systemctl restart "$service"
     systemctl is-active "$service"
-    printf 'ddns-go %s 已启动，配置 %s\n' "$revision" "$config_file"
+    printf 'ddns-go %s 已启动。公网管理已关闭，输入 sudo ddns 打开菜单。\n' "$revision"
+}
+
+readonly ddns_manager_script=1
+
+run_install() {
+    if (( $# > 0 )); then
+        parse_args "$@"
+        install_ddns
+        return
+    fi
+
+    local terminal token_input domains_input confirmation
+    exec {terminal}<>/dev/tty || fail '交互安装需要终端'
+    printf '第 1/3 步 · 输入 Cloudflare API Token（输入隐藏）: ' >&"$terminal"
+    IFS= read -rs -u "$terminal" token_input
+    printf '\n第 2/3 步 · 输入 IPv4 域名（多个用逗号分隔）: ' >&"$terminal"
+    IFS= read -r -u "$terminal" domains_input
+    parse_args "$token_input" "$domains_input"
+    unset token_input
+    printf '第 3/3 步 · 确认安装，公网 Web 默认关闭。\n' >&"$terminal"
+    printf '  %s\n' "${domains[@]}" >&"$terminal"
+    printf '开始安装？[y/N] ' >&"$terminal"
+    IFS= read -r -u "$terminal" confirmation
+    exec {terminal}>&-
+    if [[ $confirmation != [yY] ]]; then
+        printf '已取消安装。\n'
+        return
+    fi
+    install_ddns
+}
+
+prepare_work_dir() {
+    work_dir=$(mktemp -d)
+    trap 'rm -rf -- "$work_dir"' EXIT
+}
+
+lock_management() {
+    exec 9>/run/ddns-go-install.lock
+    flock -n 9 || fail '另一项 ddns 管理操作正在运行'
+}
+
+require_installation() {
+    managed_file_or_absent "$config_file"
+    managed_file_or_absent "$unit_file"
+    [[ -x $binary && -f $config_file && -f $unit_file && ! -L $config_dir && ! -L $binary ]] ||
+        fail '尚未安装，或安装文件不完整。请运行 ddns install'
+    local fragment
+    fragment=$(systemctl show -p FragmentPath --value "$service")
+    [[ $fragment == "$unit_file" ]] || fail 'systemd 服务不属于 ddns'
+}
+
+configure_ddns() {
+    local domains_input
+    read -rsp 'Cloudflare API Token（回车保留）: ' cloudflare_token
+    printf '\n'
+    read -rp 'IPv4 域名，逗号分隔（回车保留）: ' domains_input
+    [[ -z $cloudflare_token || $cloudflare_token =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Cloudflare API Token 格式无效'
+    domains=()
+    if [[ -n $domains_input ]]; then
+        parse_domains "$domains_input"
+    fi
+    if [[ -n $cloudflare_token || -n $domains_input ]]; then
+        render_config "$binary" "$config_file"
+        systemctl try-restart "$service"
+        printf '配置已保存。\n'
+    fi
+}
+
+configure_tls() {
+    local public_host san
+    read -rp '访问 Web 使用的公网域名或 IPv4: ' public_host
+    if [[ $public_host =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        local octet
+        local -a octets
+        IFS=. read -r -a octets <<< "$public_host"
+        for octet in "${octets[@]}"; do
+            [[ $octet == 0 || $octet != 0* ]] && (( 10#$octet <= 255 )) || fail 'IPv4 格式无效'
+        done
+        san=IP:$public_host
+    else
+        parse_domains "$public_host"
+        [[ ${#domains[@]} -eq 1 && $public_host != *\?* ]] || fail '请输入一个公网域名或 IPv4'
+        public_host=${domains[0]%%\?*}
+        san=DNS:$public_host
+    fi
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=ddns-go' \
+        -addext "subjectAltName=$san" -keyout "$work_dir/web.key" -out "$work_dir/web.crt" 2>"$work_dir/openssl.log" ||
+        { cat "$work_dir/openssl.log" >&2; fail '证书生成失败'; }
+    web_host=$public_host
+}
+
+toggle_web() {
+    local mode=$1
+    prepare_work_dir
+    install -m 0600 -- "$config_file" "$work_dir/config.yaml"
+    if [[ $mode == public ]]; then
+        local username password confirmation
+        read -rp '公网管理用户名: ' username
+        read -rsp '公网管理密码（至少 12 字节）: ' password
+        printf '\n'
+        read -rsp '再次输入密码: ' confirmation
+        printf '\n'
+        [[ -n $password && $password == "$confirmation" ]] || fail '两次输入的密码不一致'
+        printf '%s\n' "$username" "$password" | "$binary" -c "$work_dir/config.yaml" -manage-config web-enable
+        unset password confirmation
+        ensure_dependencies tls
+        configure_tls
+        deploy_file 0600 "$work_dir/web.key" "$tls_key"
+        deploy_file 0644 "$work_dir/web.crt" "$tls_cert"
+    else
+        "$binary" -c "$work_dir/config.yaml" -manage-config web-disable </dev/null
+    fi
+    render_unit "$mode" > "$work_dir/$service"
+    deploy_file 0644 "$work_dir/$service" "$unit_file"
+    deploy_file 0600 "$work_dir/config.yaml" "$config_file"
+    systemctl daemon-reload
+    systemctl try-restart "$service"
+    if [[ $mode == public ]]; then
+        printf '公网 HTTPS 已配置：https://%s:%s（自签名证书）。\n' "$web_host" "$web_port"
+    else
+        printf '公网 Web 管理已关闭。\n'
+    fi
+}
+
+uninstall_ddns() {
+    local confirmation
+    [[ $# -eq 0 || ( $# -eq 1 && $1 == --yes ) ]] || fail '用法：ddns uninstall [--yes]'
+    if [[ ${1:-} != --yes ]]; then
+        read -rp '删除服务、配置和证书，保留 ddns 菜单。输入 yes 继续: ' confirmation
+        [[ $confirmation == yes ]] || return 0
+    fi
+    systemctl disable --now "$service"
+    rm -f -- "$unit_file" "$binary" "$config_file" "$tls_cert" "$tls_key"
+    systemctl daemon-reload
+    printf 'ddns-go 已卸载。重新安装请运行 sudo ddns install。\n'
+}
+
+manager_usage() {
+    printf '%s\n' '用法：sudo ddns [install|start|stop|restart|status|config|public-on|public-off|uninstall]'
+}
+
+dispatch() {
+    local action=$1
+    shift
+    case $action in
+        install) run_install "$@"; return ;;
+        start|stop|restart|status|config|public-on|public-off|uninstall) ;;
+        *) manager_usage >&2; exit 2 ;;
+    esac
+
+    if [[ $action != uninstall && $# -ne 0 ]]; then
+        manager_usage >&2
+        exit 2
+    fi
+    lock_management
+    require_installation
+    case $action in
+        start|stop|restart) systemctl "$action" "$service" ;;
+        status)
+            systemctl show "$service" -p ActiveState -p SubState -p UnitFileState
+            printf '公网 Web 状态：%s\n' "$("$binary" -c "$config_file" -manage-config web-state)" ;;
+        config) configure_ddns ;;
+        public-on) toggle_web public ;;
+        public-off) toggle_web off ;;
+        uninstall) uninstall_ddns "$@" ;;
+    esac
+}
+
+manager_menu() {
+    local choice action result
+    while true; do
+        printf '\n%s\n' 'ddns-go 管理' \
+            '1) 安装 / 更新' '2) 启动' '3) 停止' '4) 重启' '5) 状态' \
+            '6) 修改 Cloudflare Token 和域名' '7) 开启公网 Web' '8) 关闭公网 Web' \
+            '9) 卸载' '0) 退出'
+        read -rp '请选择: ' choice || break
+        case $choice in
+            1) action=install ;; 2) action=start ;; 3) action=stop ;;
+            4) action=restart ;; 5) action=status ;; 6) action=config ;;
+            7) action=public-on ;; 8) action=public-off ;; 9) action=uninstall ;;
+            0) break ;; *) printf '请输入菜单中的编号。\n'; continue ;;
+        esac
+        set +e
+        (set -e; dispatch "$action")
+        result=$?
+        set -e
+        if (( result != 0 )); then printf '操作失败（退出码 %s）。\n' "$result" >&2; fi
+    done
+}
+
+main() {
+    if [[ ${0##*/} == ddns ]]; then
+        case ${1:-} in -h|--help) manager_usage; return ;; esac
+        if (( EUID != 0 )); then exec sudo -- "$0" "$@"; fi
+        if (( $# == 0 )); then manager_menu; else dispatch "$@"; fi
+    else
+        case ${1:-} in -h|--help) usage; return ;; esac
+        run_install "$@"
+    fi
 }
 
 if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then

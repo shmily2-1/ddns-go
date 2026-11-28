@@ -61,6 +61,10 @@ var newPassword = flag.String("resetPassword", "", "Reset password to the one en
 // 后台运行
 var daemonize = flag.Bool("d", false, "Run in background (daemon/detached)")
 
+var managedConfig = flag.String("manage-config", "", "Read or update the installer-managed configuration")
+var webCert = flag.String("web-cert", "", "HTTPS certificate for the managed Web interface")
+var webKey = flag.String("web-key", "", "HTTPS private key for the managed Web interface")
+
 //go:embed static
 var staticEmbeddedFiles embed.FS
 
@@ -72,6 +76,15 @@ var version = "DEV"
 
 func main() {
 	flag.Parse()
+	if *managedConfig != "" {
+		if err := manageConfig(*configFilePath, *managedConfig); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if (*webCert == "") != (*webKey == "") {
+		log.Fatal("both -web-cert and -web-key are required for HTTPS")
+	}
 	if *versionFlag {
 		fmt.Println(version)
 		return
@@ -159,6 +172,14 @@ func run() {
 	// 初始化语言
 	util.InitLogLang(conf.Lang)
 
+	if !*noWebService && *webCert != "" {
+		go runDNS(conf.Lang)
+		if err := runWebServer(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	if !*noWebService {
 		go func() {
 			// 启动web服务
@@ -171,8 +192,12 @@ func run() {
 		}()
 	}
 
+	runDNS(conf.Lang)
+}
+
+func runDNS(lang string) {
 	// 初始化备用DNS
-	util.InitBackupDNS(*customDNS, conf.Lang)
+	util.InitBackupDNS(*customDNS, lang)
 
 	// 等待网络连接
 	util.WaitInternet(dns.Addresses)
@@ -190,6 +215,12 @@ func faviconFsFunc(writer http.ResponseWriter, request *http.Request) {
 }
 
 func runWebServer() error {
+	if *webCert != "" {
+		conf, _ := config.GetConfigCached()
+		if conf.NotAllowWanAccess || conf.Username == "" || !util.IsHashedPassword(conf.Password) {
+			return errors.New("HTTPS management requires a configured login and enabled public access")
+		}
+	}
 	// 启动静态文件服务
 	http.HandleFunc("/static/", web.AuthAssert(staticFsFunc))
 	http.HandleFunc("/favicon.ico", web.AuthAssert(faviconFsFunc))
@@ -197,12 +228,20 @@ func runWebServer() error {
 	http.HandleFunc("/loginFunc", web.AuthAssert(web.LoginFunc))
 
 	http.HandleFunc("/", web.Auth(web.Writing))
-	http.HandleFunc("/save", web.Auth(web.Save))
-	http.HandleFunc("/setLang", web.Auth(web.SetLang))
 	http.HandleFunc("/logs", web.Auth(web.Logs))
-	http.HandleFunc("/clearLog", web.Auth(web.ClearLog))
-	http.HandleFunc("/webhookTest", web.Auth(web.WebhookTest))
 	http.HandleFunc("/logout", web.Auth(web.Logout))
+	if *webCert == "" {
+		http.HandleFunc("/save", web.Auth(web.Save))
+		http.HandleFunc("/setLang", web.Auth(web.SetLang))
+		http.HandleFunc("/clearLog", web.Auth(web.ClearLog))
+		http.HandleFunc("/webhookTest", web.Auth(web.WebhookTest))
+	} else {
+		for _, route := range []string{"/save", "/setLang", "/clearLog", "/webhookTest"} {
+			http.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "Use ddns on the server to modify managed configuration", http.StatusForbidden)
+			})
+		}
+	}
 
 	util.Log("监听 %s", *listen)
 
@@ -211,7 +250,15 @@ func runWebServer() error {
 		return errors.New(util.LogStr("监听端口发生异常, 请检查端口是否被占用! %s", err))
 	}
 
-	return http.Serve(l, nil)
+	if *webCert == "" {
+		return http.Serve(l, nil)
+	}
+	defer l.Close()
+	server := &http.Server{
+		Handler:           http.NewCrossOriginProtection().Handler(http.DefaultServeMux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.ServeTLS(l, *webCert, *webKey)
 }
 
 // 以守护/分离进程方式运行（Unix 使用 setsid，Windows 使用 DETACHED_PROCESS）

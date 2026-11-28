@@ -93,7 +93,6 @@ func LoginFunc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-
 	// 初始化用户名密码
 	if conf.Username == "" && conf.Password == "" {
 		if time.Since(startTime) > saveLimit {
@@ -136,6 +135,8 @@ func LoginFunc(w http.ResponseWriter, r *http.Request) {
 			Path:     "/",
 			Expires:  time.Now().AddDate(0, 0, timeoutDays), // 设置过期时间
 			HttpOnly: true,
+			Secure:   r.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
 		}
 		// 写入cookie
 		http.SetCookie(w, cookieInSystem)
