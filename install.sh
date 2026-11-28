@@ -108,18 +108,25 @@ ensure_dependencies() {
 download_binary() {
     local arch archive checksum
     case $(uname -m) in
-        x86_64) arch=amd64 ;;
-        aarch64|arm64) arch=arm64 ;;
-        armv6l|armv7l) arch=armv6 ;;
-        i386|i686) arch=386 ;;
-        riscv64) arch=riscv64 ;;
+        x86_64)
+            arch=amd64
+            checksum=8a8879f9a82507af235beb12622e34c75e489e9dc8f3b51d8d8d9fdad452c111 ;;
+        aarch64|arm64)
+            arch=arm64
+            checksum=c2d1834a18f34ecf0183cf47205f72614a3be0b386a41e49879a543ef31e67f4 ;;
+        armv6l|armv7l)
+            arch=armv6
+            checksum=c4f457202dabd3910d0b47782adb072ac03877c043d5c4254803172c665a786f ;;
+        i386|i486|i586|i686)
+            arch=386
+            checksum=164bb2105297f719bd305d9878335e696f35b6ee95713729b55e91a710f32bb4 ;;
+        riscv64)
+            arch=riscv64
+            checksum=f0349a7cb9fd641bb65156ae8eab2348a7b44c04db11d57adbf19a6c18544e47 ;;
         *) fail "没有适用于当前架构的预编译包：$(uname -m)" ;;
     esac
     archive=ddns-go-linux-$arch.tar.gz
     printf '下载 ddns-go 预编译包（%s）\n' "$arch"
-    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 60 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
-    checksum=$(awk -v name="$archive" '{ sub(/\r$/, "", $2) } $2 == name { print $1 }' "$work_dir/SHA256SUMS")
-    [[ $checksum =~ ^[a-f0-9]{64}$ ]] || fail "发布包校验值无效：$archive"
     curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 "$release_url/$archive" -o "$work_dir/$archive"
     (cd "$work_dir" && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -)
     tar -xzf "$work_dir/$archive" --no-same-owner -C "$work_dir" ddns-go
