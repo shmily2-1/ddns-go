@@ -70,6 +70,27 @@
     ./ddns-go -resetPassword 123456 -c /Users/name/.ddns_go_config.yaml
     ```
 
+### 一键安装并配置 Cloudflare IPv4
+
+在运行 systemd 247 或更新版本的 Linux 上直接执行下面的命令。脚本会浅克隆 `shmily2-1/ddns-go` 的 `master` 分支，自动编译、写入配置并启动服务。支持通过 `apt-get`、`dnf` 或 `yum` 安装缺少的构建依赖。Cloudflare API Token 为目标区域授予 `Zone → Zone → Read` 和 `Zone → DNS → Edit`。最后一个参数是 IPv4 域名列表，多个域名用英文逗号分隔。
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/shmily2-1/ddns-go/codex/ddns-go-installer/install.sh | sudo bash -s -- '<CLOUDFLARE_API_TOKEN>' 'example.com,www.example.com')
+```
+
+也可以从环境变量传入 Token，避免把密钥写入命令历史或命令参数：
+
+```bash
+read -rsp 'Cloudflare API Token: ' CF_API_TOKEN; printf '\n'
+export CF_API_TOKEN
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/shmily2-1/ddns-go/codex/ddns-go-installer/install.sh | sudo --preserve-env=CF_API_TOKEN bash -s -- 'example.com,www.example.com')
+unset CF_API_TOKEN
+```
+
+域名默认使用仅 DNS（灰云）。已有 A 记录也会切换为灰云。需要保留或开启代理（橙云）的域名单独加 `?proxied=true`，例如 `'example.com,www.example.com?proxied=true'`。脚本仅启用 IPv4 A 记录。
+
+脚本使用 `https://ipv4.icanhazip.com` 查询公网 IPv4，配置写入 `/etc/ddns-go/config.yaml`（权限 `0600`）。服务每 300 秒同步，默认关闭 Web 管理界面。重新执行会替换脚本管理的配置并重启服务。若路径里已有其他方式创建的配置或服务，脚本会退出。通过 `sudo journalctl -u ddns-go.service -n 30 --no-pager` 查看 Cloudflare 同步结果。
+
 ## Docker中使用
 
 - 挂载主机目录, 使用docker host模式。可把 `/opt/ddns-go` 替换为你主机任意目录, 配置文件为隐藏文件
