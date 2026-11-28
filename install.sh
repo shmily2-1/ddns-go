@@ -131,7 +131,8 @@ download_binary() {
     esac
     archive=ddns-go-linux-$arch.tar.gz
     printf '下载 ddns-go 预编译包（%s）\n' "$arch"
-    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/octet-stream' \
+    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 30 \
+        --retry 2 --retry-all-errors --retry-max-time 90 -H 'Accept: application/octet-stream' \
         "$repository_api/releases/assets/$asset_id?version=1.0.0" -o "$work_dir/$archive"
     (cd "$work_dir" && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -)
     tar -xzf "$work_dir/$archive" --no-same-owner -C "$work_dir" ddns-go
