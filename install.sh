@@ -309,7 +309,7 @@ configure_ddns() {
     fi
     if [[ -n $cloudflare_token || -n $domains_input ]]; then
         render_config "$binary" "$config_file"
-        systemctl try-restart "$service"
+        restart_managed_service try-restart
         printf '配置已保存。\n'
     fi
 }
@@ -362,7 +362,7 @@ toggle_web() {
     deploy_file 0644 "$work_dir/$service" "$unit_file"
     deploy_file 0600 "$work_dir/config.yaml" "$config_file"
     systemctl daemon-reload
-    systemctl try-restart "$service"
+    restart_managed_service try-restart
     if [[ $mode == public ]]; then
         printf '公网 HTTPS 已配置：https://%s:%s（自签名证书）。\n' "$web_host" "$web_port"
     else
@@ -387,6 +387,12 @@ manager_usage() {
     printf '%s\n' '用法：sudo ddns [install|start|stop|restart|status|config|public-on|public-off|uninstall]'
 }
 
+restart_managed_service() {
+    # A manual management action starts a fresh systemd start-limit window.
+    systemctl reset-failed "$service"
+    systemctl "$1" "$service"
+}
+
 dispatch() {
     local action=$1
     shift
@@ -403,7 +409,8 @@ dispatch() {
     lock_management
     require_installation
     case $action in
-        start|stop|restart) systemctl "$action" "$service" ;;
+        start|restart) restart_managed_service "$action" ;;
+        stop) systemctl stop "$service" ;;
         status)
             systemctl show "$service" -p ActiveState -p SubState -p UnitFileState
             printf '公网 Web 状态：%s\n' "$("$binary" -c "$config_file" -manage-config web-state)" ;;
@@ -417,7 +424,8 @@ dispatch() {
 manager_menu() {
     local choice action result
     while true; do
-        printf '\n%s\n' 'ddns-go 管理' \
+        printf '\n%s\n' 'ddns-go 管理'
+        printf '%s\n' \
             '1) 安装 / 更新' '2) 启动' '3) 停止' '4) 重启' '5) 状态' \
             '6) 修改 Cloudflare Token 和域名' '7) 开启公网 Web' '8) 关闭公网 Web' \
             '9) 卸载' '0) 退出'
