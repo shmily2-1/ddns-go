@@ -245,7 +245,11 @@ func runWebServer() error {
 
 	util.Log("监听 %s", *listen)
 
-	l, err := net.Listen("tcp", *listen)
+	network := "tcp"
+	if *webCert != "" {
+		network = "tcp4"
+	}
+	l, err := net.Listen(network, *listen)
 	if err != nil {
 		return errors.New(util.LogStr("监听端口发生异常, 请检查端口是否被占用! %s", err))
 	}

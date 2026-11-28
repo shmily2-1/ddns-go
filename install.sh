@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly repository=https://github.com/shmily2-1/ddns-go.git
+readonly repository_api=https://api.github.com/repos/shmily2-1/ddns-go
 readonly branch=codex/ddns-go-installer
 readonly service=ddns-go.service
 readonly binary=/usr/local/bin/ddns-go
@@ -78,7 +78,6 @@ parse_args() {
 ensure_dependencies() {
     local -a packages=()
     command -v curl >/dev/null || packages+=(curl)
-    command -v git >/dev/null || packages+=(git)
     command -v flock >/dev/null || packages+=(util-linux)
     if [[ ${1:-} == tls ]] && ! command -v openssl >/dev/null; then
         packages+=(openssl)
@@ -100,15 +99,21 @@ ensure_dependencies() {
         fail "未找到 apt-get、dnf 或 yum，请先安装：${packages[*]}"
     fi
     local dependency
-    for dependency in curl git flock; do
+    for dependency in curl flock; do
         command -v "$dependency" >/dev/null || fail "安装后仍缺少依赖：$dependency"
     done
 }
 
 prepare_source() {
+    local archive=$work_dir/source.tar.gz root
     source_dir=$work_dir/source
-    GIT_TERMINAL_PROMPT=0 git clone --depth=1 --single-branch --branch "$branch" "$repository" "$source_dir"
-    revision=$(git -C "$source_dir" rev-parse --short HEAD)
+    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 "$repository_api/tarball/$branch" -o "$archive"
+    tar -tzf "$archive" > "$work_dir/source-files"
+    IFS= read -r root < "$work_dir/source-files"
+    [[ $root =~ ^shmily2-1-ddns-go-([[:xdigit:]]{7,40})/$ ]] || fail '无法识别 GitHub 源码版本'
+    revision=${BASH_REMATCH[1]}
+    mkdir -- "$source_dir"
+    tar -xzf "$archive" --strip-components=1 --no-same-owner -C "$source_dir"
 }
 
 ensure_go() {
@@ -157,7 +162,7 @@ render_unit() {
     local web_settings='' flags='-noweb'
     if [[ $1 == public ]]; then
         printf -v web_settings 'LoadCredential=web.crt:%s\nLoadCredential=web.key:%s\n' "$tls_cert" "$tls_key"
-        flags="-l :$web_port -web-cert %d/web.crt -web-key %d/web.key"
+        flags="-l 0.0.0.0:$web_port -web-cert %d/web.crt -web-key %d/web.key"
     fi
     cat <<EOF
 $managed
