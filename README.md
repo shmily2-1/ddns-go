@@ -72,7 +72,7 @@
 
 ### 一键安装并配置 Cloudflare IPv4
 
-在运行 systemd 247 或更新版本的 Linux 终端执行这条命令。脚本会自动拉取仓库的 `codex/ddns-go-installer` 分支、安装缺少的构建依赖、编译并启动服务。
+在运行 systemd 247 或更新版本的 Linux 终端执行这条命令。脚本按 CPU 架构下载并校验预编译发布包，安装 `ddns` 管理命令并启动服务。支持 x86-64、ARM64、ARMv6/v7、x86 和 RISC-V 64。
 
 ```bash
 (set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s)
@@ -80,7 +80,8 @@
 
 1. 输入 Cloudflare API Token，输入时隐藏。Token 需要目标区域的 `Zone → Zone → Read` 和 `Zone → DNS → Edit` 权限。
 2. 输入一个域名（`example.com`）或多个用逗号分隔的域名（`example.com,www.example.com`），支持中英文逗号。
-3. 核对域名，输入 `y` 确认安装并启动服务。直接回车会取消。
+
+输入域名并回车后自动开始安装。
 
 自动化调用可在 `sudo bash -s --` 后传入 Token 和域名列表。也可以使用 `CF_API_TOKEN` 环境变量，只传域名列表。
 

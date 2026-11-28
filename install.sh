@@ -3,7 +3,9 @@
 set -euo pipefail
 
 readonly repository_api=https://api.github.com/repos/shmily2-1/ddns-go
-readonly branch=codex/ddns-go-installer
+readonly release=ddns-installer-v1.0.0
+readonly release_url=https://github.com/shmily2-1/ddns-go/releases/download/$release
+readonly installer_url="$repository_api/contents/install.sh?ref=codex%2Fddns-go-installer"
 readonly service=ddns-go.service
 readonly binary=/usr/local/bin/ddns-go
 readonly manager=/usr/local/bin/ddns
@@ -14,8 +16,6 @@ readonly tls_key=$config_dir/web.key
 readonly unit_file=/etc/systemd/system/$service
 readonly interval=300
 readonly web_port=9876
-readonly ipv4_url=https://ipv4.icanhazip.com
-readonly patched_go_version=1.26.11
 readonly managed='# Managed by ddns-go install.sh (shmily2-1/ddns-go)'
 
 fail() {
@@ -29,7 +29,7 @@ usage() {
   sudo bash install.sh
   sudo ddns install
 
-交互安装依次填写 Cloudflare API Token、IPv4 域名，再确认安装。
+填写 Cloudflare API Token 和 IPv4 域名后自动安装。
 支持单个域名，多个域名用逗号分隔，默认仅 DNS（proxied=false）。
 需要开启代理的域名单独写成 www.example.com?proxied=true。
 EOF
@@ -104,54 +104,26 @@ ensure_dependencies() {
     done
 }
 
-prepare_source() {
-    local archive=$work_dir/source.tar.gz root
-    source_dir=$work_dir/source
-    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 "$repository_api/tarball/$branch" -o "$archive"
-    tar -tzf "$archive" > "$work_dir/source-files"
-    IFS= read -r root < "$work_dir/source-files"
-    [[ $root =~ ^shmily2-1-ddns-go-([[:xdigit:]]{7,40})/$ ]] || fail '无法识别 GitHub 源码版本'
-    revision=${BASH_REMATCH[1]}
-    mkdir -- "$source_dir"
-    tar -xzf "$archive" --strip-components=1 --no-same-owner -C "$source_dir"
-}
-
-ensure_go() {
-    local go_version installed_go output arch archive url checksum
-    go_version=$(awk '$1 == "go" { sub(/\r$/, "", $2); print $2; exit }' "$source_dir/go.mod")
-    [[ $go_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '无法读取 go.mod 中的 Go 版本'
-    go_version=$(printf '%s\n%s\n' "$go_version" "$patched_go_version" | sort -V | tail -n 1)
-    if command -v go >/dev/null; then
-        output=$(GOTOOLCHAIN=local go version)
-        read -r _ _ installed_go _ <<< "$output"
-        if [[ $installed_go =~ ^go([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] &&
-            [[ $(printf '%s\n%s\n' "$go_version" "${BASH_REMATCH[1]}" | sort -V | tail -n 1) == "${BASH_REMATCH[1]}" ]]; then
-            return
-        fi
-    fi
+download_binary() {
+    local arch archive checksum
     case $(uname -m) in
         x86_64) arch=amd64 ;;
         aarch64|arm64) arch=arm64 ;;
-        armv6l|armv7l) arch=armv6l ;;
+        armv6l|armv7l) arch=armv6 ;;
         i386|i686) arch=386 ;;
         riscv64) arch=riscv64 ;;
-        *) fail "当前架构需要预先安装 Go：$(uname -m)" ;;
+        *) fail "没有适用于当前架构的预编译包：$(uname -m)" ;;
     esac
-    archive=go$go_version.linux-$arch.tar.gz
-    url=https://dl.google.com/go/$archive
-    checksum=$(curl --proto '=https' -fsSL --connect-timeout 10 --max-time 30 "$url.sha256")
-    [[ $checksum =~ ^[a-f0-9]{64}$ ]] || fail 'Go 下载校验值格式无效'
-    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 300 "$url" -o "$work_dir/$archive"
+    archive=ddns-go-linux-$arch.tar.gz
+    printf '下载 ddns-go 预编译包（%s）\n' "$arch"
+    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 60 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
+    checksum=$(awk -v name="$archive" '$2 == name { print $1 }' "$work_dir/SHA256SUMS")
+    [[ $checksum =~ ^[a-f0-9]{64}$ ]] || fail "发布包校验值无效：$archive"
+    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 120 "$release_url/$archive" -o "$work_dir/$archive"
     (cd "$work_dir" && printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check -)
-    tar -xzf "$work_dir/$archive" -C "$work_dir"
-    export PATH="$work_dir/go/bin:$PATH"
-}
-
-build_binary() {
-    cd "$source_dir"
-    export GOTOOLCHAIN=local CGO_ENABLED=0
-    go version
-    go build -mod=readonly -buildvcs=false -trimpath -ldflags "-s -w -X main.version=$revision" -o "$work_dir/ddns-go" .
+    tar -xzf "$work_dir/$archive" --no-same-owner -C "$work_dir" ddns-go
+    revision=$("$work_dir/ddns-go" -v)
+    [[ $revision == "$release" ]] || fail "发布包版本不符：$revision"
 }
 
 render_config() {
@@ -223,10 +195,11 @@ install_ddns() {
 
     prepare_work_dir
     umask 077
-    curl --ipv4 --noproxy '*' --proto '=https' -fsS --connect-timeout 10 --max-time 20 "$ipv4_url" -o /dev/null
-    prepare_source
-    ensure_go
-    (build_binary)
+    download_binary
+    curl --proto '=https' -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' \
+        "$installer_url" -o "$work_dir/install.sh"
+    bash -n "$work_dir/install.sh"
+    grep -Fxq -- 'readonly ddns_manager_script=1' "$work_dir/install.sh" || fail '下载的文件不是 ddns 管理脚本'
     if [[ -f $config_file ]]; then
         install -m 0600 -- "$config_file" "$work_dir/config.yaml"
     fi
@@ -239,13 +212,13 @@ install_ddns() {
     deploy_file 0600 "$work_dir/config.yaml" "$config_file"
     deploy_file 0755 "$work_dir/ddns-go" "$binary"
     deploy_file 0644 "$work_dir/$service" "$unit_file"
-    deploy_file 0755 "$source_dir/install.sh" "$manager"
+    deploy_file 0755 "$work_dir/install.sh" "$manager"
 
     systemctl daemon-reload
     systemctl enable "$service"
-    systemctl restart "$service"
+    restart_managed_service restart
     systemctl is-active "$service"
-    printf 'ddns-go %s 已启动。公网管理已关闭，输入 sudo ddns 打开菜单。\n' "$revision"
+    printf 'ddns-go %s 已启动。公网管理已关闭，输入 ddns 打开菜单。\n' "$revision"
 }
 
 readonly ddns_manager_script=1
@@ -257,23 +230,15 @@ run_install() {
         return
     fi
 
-    local terminal token_input domains_input confirmation
+    local terminal token_input domains_input
     exec {terminal}<>/dev/tty || fail '交互安装需要终端'
-    printf '第 1/3 步 · 输入 Cloudflare API Token（输入隐藏）: ' >&"$terminal"
+    printf '第 1/2 步 · 输入 Cloudflare API Token（输入隐藏）: ' >&"$terminal"
     IFS= read -rs -u "$terminal" token_input
-    printf '\n第 2/3 步 · 输入 IPv4 域名（多个用逗号分隔）: ' >&"$terminal"
+    printf '\n第 2/2 步 · 输入 IPv4 域名（多个用逗号分隔）: ' >&"$terminal"
     IFS= read -r -u "$terminal" domains_input
     parse_args "$token_input" "$domains_input"
     unset token_input
-    printf '第 3/3 步 · 确认安装，公网 Web 默认关闭。\n' >&"$terminal"
-    printf '  %s\n' "${domains[@]}" >&"$terminal"
-    printf '开始安装？[y/N] ' >&"$terminal"
-    IFS= read -r -u "$terminal" confirmation
     exec {terminal}>&-
-    if [[ $confirmation != [yY] ]]; then
-        printf '已取消安装。\n'
-        return
-    fi
     install_ddns
 }
 
