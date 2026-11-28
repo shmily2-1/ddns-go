@@ -7,6 +7,8 @@
 自动获得你的公网 IPv4 或 IPv6 地址，并解析到对应的域名服务。
 
 - [DDNS-GO](#ddns-go)
+    - [Linux 快速安装](#linux-快速安装)
+    - [服务管理](#服务管理)
     - [特性](#特性)
     - [系统中使用](#系统中使用)
     - [Docker中使用](#docker中使用)
@@ -15,6 +17,48 @@
     - [Callback](#callback)
     - [界面](#界面)
     - [开发\&自行编译](#开发自行编译)
+
+## Linux 快速安装
+
+此仓库提供 Cloudflare IPv4 一键安装。需要 Bash、curl、root 或 sudo 权限，以及 systemd 247 或更新版本。安装器会按架构下载并校验预编译包，无需安装 Go。支持 x86-64、x86、ARM64、ARMv6/v7 和 RISC-V 64。[查看预编译发布包](https://github.com/shmily2-1/ddns-go/releases/tag/ddns-installer-v1.0.0)
+
+### 交互安装
+
+```bash
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s)
+```
+
+1. 输入 Cloudflare API Token。输入时隐藏。为目标区域授予 `Zone → Zone → Read` 和 `Zone → DNS → Edit` 权限。
+2. 输入 `example.com` 或 `example.com,www.example.com`。支持中英文逗号。回车后自动下载、安装并启动服务。
+
+### 带参数安装
+
+```bash
+(set -o pipefail; curl -fsSL --connect-timeout 10 --max-time 60 -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/shmily2-1/ddns-go/contents/install.sh?ref=codex%2Fddns-go-installer' | sudo bash -s -- '你的Cloudflare_API_Token' 'example.com,www.example.com')
+```
+
+脚本每 300 秒同步 IPv4 A 记录。域名默认 `proxied=false`（灰云），已有 A 记录也会更新为灰云。要启用代理，在对应域名后加 `?proxied=true`，例如 `example.com,www.example.com?proxied=true`。
+
+## 服务管理
+
+安装完成后运行 `ddns` 打开菜单，或直接执行以下命令。
+
+| 命令 | 用途 |
+| --- | --- |
+| `sudo ddns status` | 查看服务和公网 Web 状态 |
+| `sudo ddns start`、`sudo ddns stop`、`sudo ddns restart` | 启动、停止或重启 |
+| `sudo ddns config` | 修改 Token 和域名列表，留空保留现有值 |
+| `sudo ddns public-on`、`sudo ddns public-off` | 开启或关闭公网 Web 管理 |
+| `sudo ddns uninstall` | 删除服务、配置和证书，保留 `ddns` 菜单 |
+| `sudo ddns install` | 安装、更新或重新安装 |
+
+**安装后默认关闭公网 Web。** 开启时需要设置管理员账号、密码和访问地址，脚本会生成自签名证书。通过 `https://你的地址:9876` 登录查看状态，配置修改通过 `ddns config` 完成。若使用防火墙或安全组，按需放行 TCP 9876。
+
+安装完成后，`command -v ddns` 会返回 `/usr/local/bin/ddns`。配置文件位于 `/etc/ddns-go/config.yaml`，权限为 `0600`。用下面的命令查看 Cloudflare 同步结果。
+
+```bash
+sudo journalctl -u ddns-go.service -n 30 --no-pager
+```
 
 ## 特性
 
